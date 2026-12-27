@@ -8,7 +8,8 @@ cards and dice included -- forces one move per arm there and finishes greedily; 
 the arm `net`. Nothing an arm forces looks at the hidden cards, so the mean over positions is fair.
 
   card     one card, one position: its Event, its Ops, or spaced. The cards of FOCUS (always or never the
-           Event, Sankt) once per game and holder, and two other cards.
+           Event, Sankt) once per game and holder, those of SPACE_FOCUS where they may be spaced (humans and
+           Ames space them at different rates), and two other cards.
   space    one position a side: an opponent's event spaced, an own or neutral card spaced, no spacing now.
   style    whole games under a spacing rule for one side: `STYLES`.
   hold     the last action round of a turn: each card of the hand played, the others held. The USSR's of
@@ -55,13 +56,29 @@ BATTLEGROUNDS = tuple(c for c in LAND if LAND[c]["battleground"])
 #: always the Event, never the Event, and the ones the post argues about (Sankt)
 FOCUS = ("Captured Nazi Scientist", "Grain Sales to Soviets", "Aldrich Ames Remix", "Formosan Resolution", "Comecon",
          "NORAD", "Flower Power", "NATO", "US/Japan Mutual Defense Pact", "The Voice of America")
+#: Cards each side spaces in more than half of its plays of them (headlines included): the human corpus
+#: (255 games, at least 10 plays) and Ames's 8,192 self-play games (research/log/per_checkpoint). None is
+#: the side's own or neutral.
+SPACED: Dict[str, Dict[ts.Player, Tuple[str, ...]]] = {
+    "human": {US: ("The Reformer", "Decolonization", "De-Stalinization", "Quagmire", "“We Will Bury You”",
+                   "Pershing II Deployed", "Liberation Theology", "Socialist Governments"),
+              USSR: ("Tear Down this Wall", "The Voice of America", "Grain Sales to Soviets",
+                     "Soviets Shoot Down KAL-007", "NORAD", "Bear Trap")},
+    "ames": {US: ("Decolonization", "The Reformer", "“We Will Bury You”", "Liberation Theology", "Pershing II Deployed",
+                  "Quagmire", "De-Stalinization", "OPEC", "Fidel"),
+             USSR: ("Grain Sales to Soviets", "The Voice of America", "Tear Down this Wall", "Soviets Shoot Down KAL-007",
+                    "Colonial Rear Guards", "Camp David Accords", "Duck and Cover")}}
+#: the opponent's cards humans and Ames space at rates at least 15 points apart, by who holds them
+SPACE_FOCUS = {US: ("De-Stalinization", "Fidel", "Willy Brandt", "Muslim Revolution", "Liberation Theology"),
+               USSR: ("NORAD", "Bear Trap", "Nuclear Subs", "Camp David Accords", "Nixon Plays the China Card",
+                      "Colonial Rear Guards", "Grain Sales to Soviets")}
 DECARDS = ("Decolonization", "De-Stalinization")
 #: countries a single point is worth for the access, by side, and the last turn it is asked in
 ACCESS = {US: (("Malaysia", 3), ("Afghanistan", 3), ("Lebanon", 3), ("Jordan", 5), ("Costa Rica", 5), ("Cameroon", 6),
                ("Botswana", 6), ("Colombia", 4)),
           USSR: (("Afghanistan", 3), ("Lebanon", 3), ("Spain/Portugal", 7), ("Tunisia", 6), ("Sudan", 6), ("Costa Rica", 6))}
 #: the spacing rules `style` plays ("foe_only" is what the R185 network does unasked: 64 of 64 games the same)
-STYLES = ("never", "asap_foe", "asap_any")
+STYLES = ("never", "asap_foe", "human", "ames")
 Rng = random.Random
 
 
@@ -155,8 +172,10 @@ def spaceable(st: ts.GameState, side: ts.Player, cards: Sequence[int]) -> List[i
 def space_rule(style: str, side: ts.Player) -> Rule:
     """never: no spacing. foe_only: only opponent events are spaced, when the network likes. asap_foe:
     an opponent event is spaced every turn, from the second action round on, while the hand has one.
-    asap_any: so is an own or neutral card when it has none (Captured Nazi Scientist aside, by its Ops)."""
+    asap_any: so is an own or neutral card when it has none (Captured Nazi Scientist aside, by its Ops).
+    human, ames: a card of that list of SPACED is spaced whenever it is played and may be, no other is."""
     due: Dict[str, int] = {"card": 0}
+    listed = {card_ids()[nm] for nm in SPACED[style][side]} if style in SPACED else None
 
     def rule(st: ts.GameState, mask: np.ndarray) -> np.ndarray:
         if decider(st) != side or st.current_phase != ts.Phase.ACTION_ROUND:
@@ -174,7 +193,11 @@ def space_rule(style: str, side: ts.Player) -> Rule:
                     due["card"] = 1
         elif c.decision_type == ts.DecisionType.SELECT_PLAY_MODE and mask[SPACE]:
             card = int(c.pending_op_card)
-            if style == "never" or (style == "foe_only" and card and friendly(card, side)):
+            if listed is not None:
+                keep = card in listed
+                out[:] = out * 0 if keep else out
+                out[SPACE] = int(keep)
+            elif style == "never" or (style == "foe_only" and card and friendly(card, side)):
                 out[SPACE] = 0
             elif due["card"]:
                 out[:] = 0
@@ -253,6 +276,11 @@ def pick_card(snaps: List[Snap], rng: Rng) -> List[Picked]:
             if at and friendly(ids[nm], side):
                 s = rng.choice(at)
                 out.append(({"card": ids[nm], "focus": 1}, s, card_arms(ids[nm], side)))
+    for side, names in SPACE_FOCUS.items():
+        for nm in names:
+            at = [s for s in snaps if s.side == side and ids[nm] in s.held and spaceable(s.st, side, [ids[nm]])]
+            if at:
+                out.append(({"card": ids[nm], "focus": 2}, rng.choice(at), card_arms(ids[nm], side)))
     for s in rng.sample(snaps, min(2, len(snaps))):
         cards = ops_cards(s.held)
         if cards:

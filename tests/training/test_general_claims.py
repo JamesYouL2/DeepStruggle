@@ -87,6 +87,13 @@ def test_a_rule_holds_through_the_game(games: "tuple[gc.Recorder, List[float]]")
     foe_only.spaced = []
     _finish(starts, foe_only)
     assert foe_only.spaced and not any(gc.friendly(c, US) for c in foe_only.spaced)
+    for style, lists in gc.SPACED.items():
+        log = Log([gc.space_rule(style, US) for _ in starts])
+        log.spaced = []
+        _finish(starts, log)
+        assert log.spaced and set(log.spaced) <= {ids[nm] for nm in lists[US]}
+    assert all(not gc.friendly(ids[nm], side) for lists in gc.SPACED.values() for side in lists for nm in lists[side])
+    assert all(not gc.friendly(ids[nm], side) for side, names in gc.SPACE_FOCUS.items() for nm in names)
     asap = Log([gc.space_rule("asap_foe", US) for _ in starts])
     asap.spaced = []
     _finish(starts, asap)
