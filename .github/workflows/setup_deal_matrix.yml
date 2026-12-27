@@ -8,6 +8,8 @@
 #   stage=ussr, us, headline   one turn-1 move forced per arm (tools/scripts/turn1_moves.py): the USSR's or the
 #                 US's first action round, or the headline; -f player=... adds a searched player's own choice
 #                 to the first two (-f args="--player-every 6": on every sixth world).
+#   stage=card, space, style, hold, decards, bg, nonbg, bgcoup   general advice over positions of the network's
+#                 own games (tools/scripts/general_claims.py).
 #
 #   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=run -f worlds=56000 -f runners=40 \
 #     -f args="--random-deals --ussr EG4/Pol5 Pol3/Yug3 --us WG4/It4/Ir2 WG3/Fr3/It2/Ir2"
@@ -27,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       stage:
-        description: "run (the matrix), setups (a player's own setups), or ussr / us / headline (turn1_moves.py)"
+        description: "run (the matrix), setups (a player's own setups), ussr / us / headline (turn1_moves.py), or a stage of general_claims.py"
         default: "run"
       player:
         description: "stage=setups, ussr, us: a load_agent spec (empty: the network, greedy)"
@@ -95,7 +97,8 @@ jobs:
           mkdir -p out
           set -- $ARGS
           if [ -n "$PLAYER" ]; then set -- --player "$PLAYER" "$@"; fi
-          case "$STAGE" in ussr|us|headline) script=turn1_moves ;; *) script=setup_deal_matrix ;; esac
+          case "$STAGE" in ussr|us|headline) script=turn1_moves ;;
+            card|space|style|hold|decards|bg|nonbg|bgcoup) script=general_claims ;; *) script=setup_deal_matrix ;; esac
           tools/scripts/check_engine_fresh.sh
           python "tools/scripts/$script.py" "$STAGE" --model "models/$(basename "$MODEL")" \
             --worlds "$WORLDS" --part "${{ matrix.part }}/$RUNNERS" \

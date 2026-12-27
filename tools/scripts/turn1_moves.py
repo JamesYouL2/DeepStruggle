@@ -22,12 +22,12 @@ import os
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import ts_engine as ts
 
-from ai.eval.paired_playouts import apply_move, decider, play_safe
+from ai.eval.paired_playouts import apply_move, decider, loses_now, play_safe
 from bindings.action_encoder import ActionEncoder
 from tools.lib.corpus_driver import LogitsFn, load_policy
 from tools.lib.jsonl import sha256_file, write_jsonl
@@ -48,12 +48,21 @@ CONTROL = "control"
 @dataclass(frozen=True)
 class Arm:
     """One forced action round. `cards`: printed Ops allowed ("max" / "min": the hand's highest /
-    lowest; "foe": the opponent's events, what the advice spaces; "china"; None: any card). `mode`: how it is played, None the network's. `points`: the
+    lowest; "foe": the opponent's events, what the advice spaces; "own": the others; "china"; None: any card). `mode`: how it is played, None the network's. `points`: the
     coup's target, or influence placed before the network's free points -- (country, how many, or
-    CONTROL: until the side controls it)."""
+    CONTROL: until the side controls it). `only`: one card, by id. `modes`: several ways of playing
+    it, the network's choice among them. `targets`: the countries a coup may hit, or influence goes
+    into while it can. `ban`: ways of playing a card the network must leave alone in this round."""
     cards: Union[None, str, Tuple[int, ...]] = None
     mode: Optional[int] = None
     points: Tuple[Tuple[str, Union[int, str]], ...] = ()
+    only: int = 0
+    modes: Tuple[int, ...] = ()
+    targets: Optional[FrozenSet[int]] = None
+    ban: Tuple[int, ...] = ()
+
+    def uses(self) -> Tuple[int, ...]:
+        return self.modes or (() if self.mode is None else (self.mode,))
 
 
 def coup(country: str, cards: Union[str, Tuple[int, ...]] = "max") -> Arm:
@@ -93,7 +102,9 @@ WATCH = ("Iran", "Italy", "France", "West Germany", "Pakistan", "Malaysia", "Egy
 
 def cards_of(arm: Arm, held: Sequence[int], side: ts.Player) -> List[Optional[int]]:
     """The cards `arm` may be played with out of `side`'s `held`; [None] leaves the card to the network."""
-    if arm.cards is None and arm.mode is None:
+    if arm.only:
+        return [arm.only] if arm.only in held else []
+    if arm.cards is None and not arm.uses():
         return [None]
     ops = {c: int(ts.CardData.get_card_info(c)["ops"]) for c in held if c != CHINA}
     ops = {c: o for c, o in ops.items() if o > 0}
@@ -101,9 +112,9 @@ def cards_of(arm: Arm, held: Sequence[int], side: ts.Player) -> List[Optional[in
         return [CHINA] if CHINA in held else []
     if arm.cards is None:
         return list(ops)
-    if arm.cards == "foe":
+    if arm.cards in ("foe", "own"):
         foe = "US" if side == ts.Player.USSR else "USSR"
-        return [c for c in ops if ts.CardData.get_card_info(c)["side"] == foe]
+        return [c for c in ops if (ts.CardData.get_card_info(c)["side"] == foe) == (arm.cards == "foe")]
     if arm.cards in ("max", "min"):
         if not ops:
             return []
@@ -124,25 +135,39 @@ class Walk:
     committed: bool = False      # the card, its use and its first target are chosen
     placed: int = 0
     alive: bool = True
+    key: Tuple[int, int] = (1, 1)  # the turn and action round
 
 
-def in_round(st: ts.GameState, side: ts.Player) -> bool:
-    return (st.turn == 1 and st.action_round == 1 and st.current_phase == ts.Phase.ACTION_ROUND
+def in_round(st: ts.GameState, side: ts.Player, key: Tuple[int, int] = (1, 1)) -> bool:
+    return ((st.turn, st.action_round) == key and st.current_phase == ts.Phase.ACTION_ROUND
             and st.phasing_player == side and not ts.Engine.is_terminal(st))
 
 
 def narrowed(w: Walk, side: ts.Player, legal: np.ndarray) -> Optional[np.ndarray]:
-    """The legal mask within the walk's arm; None where the arm has no move left to make."""
+    """The legal mask within the walk's arm; None where the arm has no move left to make, or none
+    that does not lose on the spot (at DEFCON 2)."""
     st, c = w.st, w.st.ctx()
     if decider(st) != side:
         return legal
+    if st.defcon <= 2:
+        lost = [int(a) for a in np.flatnonzero(legal) if loses_now(st, int(a), side)]
+        if lost:
+            legal = legal.copy()
+            legal[lost] = 0
+            if not legal.any():
+                return None
     want = np.zeros_like(legal)
+    use = w.arm.uses()
     if c.decision_type == ts.DecisionType.SELECT_CARD and c.resolving_card == 0 and not w.committed:
         if w.card is None:
             return legal
         want[w.card - 1] = 1
-    elif c.decision_type in (ts.DecisionType.SELECT_PLAY_MODE, ts.DecisionType.SELECT_OP_MODE) and w.arm.mode is not None:
-        want[w.arm.mode] = 1
+    elif c.decision_type in (ts.DecisionType.SELECT_PLAY_MODE, ts.DecisionType.SELECT_OP_MODE) and (use or w.arm.ban):
+        if use:
+            want[list(use)] = 1
+        else:
+            want[:] = 1
+        want[list(w.arm.ban)] = 0
         if not (legal * want).any() and w.committed:
             return legal  # a later choice of an event, the arm's play being made
     elif c.decision_type == ts.DecisionType.POINT_NODE and c.resolving_card == 0 and w.left:
@@ -152,6 +177,10 @@ def narrowed(w: Walk, side: ts.Player, legal: np.ndarray) -> Optional[np.ndarray
             want[NODE + p[0]] = 1
         if not w.left:
             return legal
+    elif c.decision_type == ts.DecisionType.POINT_NODE and c.resolving_card == 0 and w.arm.targets is not None:
+        want[[NODE + x for x in w.arm.targets]] = 1
+        if w.committed and not (legal * want).any():
+            return legal  # influence left over once the targets take no more
     else:
         return legal
     out = legal * want
@@ -160,7 +189,7 @@ def narrowed(w: Walk, side: ts.Player, legal: np.ndarray) -> Optional[np.ndarray
 
 def play_ar(jobs: Sequence[Tuple[ts.GameState, Arm]], side: ts.Player, logits_fn: LogitsFn,
             feats: int) -> List[Optional[Walk]]:
-    """Play `side`'s first action round of turn 1 under each job's arm. Every card the arm allows is
+    """Play the action round `side` starts in each job's state under the job's arm. Every card the arm allows is
     walked through the arm's own choices (the use, the target or the points), and the walk whose
     choices the network finds likeliest is the arm's; None where no card can make the arm's play in
     full (points to CONTROL: at least one placed). What the arm leaves open is the network's greedy."""
@@ -168,12 +197,12 @@ def play_ar(jobs: Sequence[Tuple[ts.GameState, Arm]], side: ts.Player, logits_fn
     walks: List[Walk] = []
     of: List[List[Walk]] = []
     for st, arm in jobs:
-        mine = [Walk(st.clone(), arm, card, [[ids[c], n] for c, n in arm.points])
+        mine = [Walk(st.clone(), arm, card, [[ids[c], n] for c, n in arm.points], key=(st.turn, st.action_round))
                 for card in cards_of(arm, hand_now(st, side), side)]
         of.append(mine)
         walks.extend(mine)
     for _ in range(400):
-        live = [w for w in walks if w.alive and in_round(w.st, side)]
+        live = [w for w in walks if w.alive and in_round(w.st, side, w.key)]
         if not live:
             break
         masks = [np.asarray(ActionEncoder.get_legal_mask(w.st)) for w in live]
@@ -188,7 +217,7 @@ def play_ar(jobs: Sequence[Tuple[ts.GameState, Arm]], side: ts.Player, logits_fn
             a = int(np.where(al > 0, row, -np.inf).argmax())
             c = w.st.ctx()
             if decider(w.st) == side:
-                if not w.committed and w.arm.mode is not None:
+                if not w.committed and w.arm.uses():
                     w.logp += float(row[a] - np.logaddexp.reduce(row[m > 0]))
                 if c.decision_type == ts.DecisionType.POINT_NODE and c.resolving_card == 0:
                     w.committed = True
@@ -198,14 +227,14 @@ def play_ar(jobs: Sequence[Tuple[ts.GameState, Arm]], side: ts.Player, logits_fn
                             w.left[0][1] -= 1
                             if not w.left[0][1]:
                                 w.left.pop(0)
-                elif w.arm.mode in (EVENT, SPACE) and a == w.arm.mode:
+                elif a in (EVENT, SPACE) and a in w.arm.uses():
                     w.committed = True
             w.st = apply_move(w.st, a)
     else:
         raise RuntimeError("an action round did not end after 400 decisions")
     out: List[Optional[Walk]] = []
     for mine in of:
-        ok = [w for w in mine if w.alive and (w.arm.mode is None or w.committed) and (not w.arm.points or w.placed)
+        ok = [w for w in mine if w.alive and (not w.arm.uses() or w.committed) and (not w.arm.points or w.placed)
               and all(n == CONTROL for _, n in w.left)]
         out.append(max(ok, key=lambda w: w.logp) if ok else None)
     return out
