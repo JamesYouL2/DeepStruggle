@@ -1,0 +1,137 @@
+# Turn 1 setups over random deals (tools/scripts/setup_deal_matrix.py), split over runners:
+#
+#   stage=run     every listed USSR setup against every listed US setup, each world its own deal shared by
+#                 all its cells, the rest of the game played greedy by one network; pooled with a report.
+#   stage=setups  the setups a player chooses for itself on the same deals (rows join on `world`); a
+#                 searched player with -f player=..., {MODEL} standing for the model.
+#
+#   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=run -f worlds=56000 -f runners=40 \
+#     -f args="--random-deals --ussr EG4/Pol5 Pol3/Yug3 --us WG4/It4/Ir2 WG3/Fr3/It2/Ir2"
+#   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=setups -f worlds=8000 -f runners=20 \
+#     -f player="rollout:{MODEL}:4:64:4:z2:earlier:own:keyed:aligned:box4:race16"
+#   gh run download <run-id> -n setup-deal-matrix-<run-id> -D data/reports/ames_setups/<stage>
+#
+# Size the parts for well under an hour a job; max_parallel leaves the repository's other jobs a turn.
+name: setup-deal-matrix
+
+on:
+  # The push trigger only registers the workflow from this branch (a dispatch-only workflow that is
+  # not on the default branch cannot be dispatched); every job is skipped on it.
+  push:
+    branches: [exp/ames-setups]
+    paths: [.github/workflows/setup_deal_matrix.yml]
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "run (the matrix) or setups (a player's own setups)"
+        default: "run"
+      player:
+        description: "stage=setups: a load_agent spec (empty: the network, greedy)"
+        default: ""
+      model:
+        description: "Model in the Hugging Face repo; the default is R185's SWA, the network of the E9 leaderboard's top player"
+        default: "E9-A39-R169-S45@1600M+R170@10420M+R180@12700M+A40-R181@13540M+R185_20261127_005026/swa_19920-20000M.pt"
+      worlds:
+        default: "56000"
+      runners:
+        default: "40"
+      max_parallel:
+        default: "10"
+      args:
+        description: "Further arguments for the stage (run: --random-deals --ussr ... --us ...; both: --seed, --chunk)"
+        default: ""
+      hf_repo:
+        default: "mihaild/deepstruggle"
+
+permissions:
+  contents: read
+
+env:
+  PYTHONPATH: .:build/release
+  TS_PYTHON: python
+  STAGE: ${{ inputs.stage }}
+  PLAYER: ${{ inputs.player }}
+  MODEL: ${{ inputs.model }}
+  WORLDS: ${{ inputs.worlds }}
+  RUNNERS: ${{ inputs.runners }}
+  ARGS: ${{ inputs.args }}
+  HF_REPO: ${{ inputs.hf_repo }}
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+    steps:
+      - id: p
+        run: echo "parts=$(python3 -c "import json,os; print(json.dumps(list(range(1, int(os.environ['RUNNERS']) + 1))))")" >> "$GITHUB_OUTPUT"
+
+  play:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJson(inputs.max_parallel) }}
+      matrix:
+        part: ${{ fromJson(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Fetch the model
+        run: |
+          mkdir -p models
+          url=$(python -c "import os, urllib.parse as u; print('https://huggingface.co/' + os.environ['HF_REPO'] + '/resolve/main/' + u.quote(os.environ['MODEL']))")
+          curl -sSfL --retry 3 -o "models/$(basename "$MODEL")" "$url"
+          sha256sum "models/$(basename "$MODEL")"
+      - name: ${{ inputs.stage }} (part ${{ matrix.part }})
+        run: |
+          mkdir -p out
+          set -- $ARGS
+          if [ "$STAGE" = setups ] && [ -n "$PLAYER" ]; then set -- --player "$PLAYER" "$@"; fi
+          tools/scripts/check_engine_fresh.sh
+          python tools/scripts/setup_deal_matrix.py "$STAGE" --model "models/$(basename "$MODEL")" \
+            --worlds "$WORLDS" --part "${{ matrix.part }}/$RUNNERS" \
+            --out "out/matrix-${{ matrix.part }}.jsonl.gz" "$@"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup-deal-matrix-part-${{ github.run_id }}-${{ matrix.part }}
+          path: out/
+          retention-days: 14
+
+  # Pools whatever parts arrived, so one failed runner does not discard the others' hours; the
+  # missing parts are named in report/matrix.jsonl.gz.parts.json and in provenance.txt.
+  pool:
+    needs: [plan, play]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: setup-deal-matrix-part-${{ github.run_id }}-*
+          path: parts
+          merge-multiple: true
+      - name: Pool (and report the matrix)
+        run: |
+          mkdir -p report
+          python tools/scripts/setup_deal_matrix.py pool --parts parts/matrix-*.jsonl.gz --expect "$RUNNERS" \
+            --out report/matrix.jsonl.gz
+          if [ "$STAGE" = run ]; then
+            python tools/scripts/setup_deal_matrix.py report --input report/matrix.jsonl.gz --out report/report.md
+          fi
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "stage: $STAGE  player: $PLAYER"
+            echo "model: $HF_REPO $MODEL  worlds: $WORLDS  runners: $RUNNERS  args: $ARGS"
+            echo "parts: $(cat report/matrix.jsonl.gz.parts.json)"
+          } > report/provenance.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup-deal-matrix-${{ github.run_id }}
+          path: report/
+          retention-days: 90
