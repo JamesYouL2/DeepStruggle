@@ -5,6 +5,10 @@
 #   stage=setups  the setups a player chooses for itself on the same deals (rows join on `world`); a
 #                 searched player with -f player=..., {MODEL} standing for the model.
 #
+#   stage=ussr, us, headline   one turn-1 move forced per arm (tools/scripts/turn1_moves.py): the USSR's or the
+#                 US's first action round, or the headline; -f player=... adds a searched player's own choice
+#                 to the first two (-f args="--player-every 6": on every sixth world).
+#
 #   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=run -f worlds=56000 -f runners=40 \
 #     -f args="--random-deals --ussr EG4/Pol5 Pol3/Yug3 --us WG4/It4/Ir2 WG3/Fr3/It2/Ir2"
 #   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=setups -f worlds=8000 -f runners=20 \
@@ -23,10 +27,10 @@ on:
   workflow_dispatch:
     inputs:
       stage:
-        description: "run (the matrix) or setups (a player's own setups)"
+        description: "run (the matrix), setups (a player's own setups), or ussr / us / headline (turn1_moves.py)"
         default: "run"
       player:
-        description: "stage=setups: a load_agent spec (empty: the network, greedy)"
+        description: "stage=setups, ussr, us: a load_agent spec (empty: the network, greedy)"
         default: ""
       model:
         description: "Model in the Hugging Face repo; the default is R185's SWA, the network of the E9 leaderboard's top player"
@@ -90,9 +94,10 @@ jobs:
         run: |
           mkdir -p out
           set -- $ARGS
-          if [ "$STAGE" = setups ] && [ -n "$PLAYER" ]; then set -- --player "$PLAYER" "$@"; fi
+          if [ -n "$PLAYER" ]; then set -- --player "$PLAYER" "$@"; fi
+          case "$STAGE" in ussr|us|headline) script=turn1_moves ;; *) script=setup_deal_matrix ;; esac
           tools/scripts/check_engine_fresh.sh
-          python tools/scripts/setup_deal_matrix.py "$STAGE" --model "models/$(basename "$MODEL")" \
+          python "tools/scripts/$script.py" "$STAGE" --model "models/$(basename "$MODEL")" \
             --worlds "$WORLDS" --part "${{ matrix.part }}/$RUNNERS" \
             --out "out/matrix-${{ matrix.part }}.jsonl.gz" "$@"
       - uses: actions/upload-artifact@v7
