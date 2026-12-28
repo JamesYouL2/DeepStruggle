@@ -72,6 +72,11 @@ SPACED: Dict[str, Dict[ts.Player, Tuple[str, ...]]] = {
 SPACE_FOCUS = {US: ("De-Stalinization", "Fidel", "Willy Brandt", "Muslim Revolution", "Liberation Theology"),
                USSR: ("NORAD", "Bear Trap", "Nuclear Subs", "Camp David Accords", "Nixon Plays the China Card",
                       "Colonial Rear Guards", "Grain Sales to Soviets")}
+#: events that lower DEFCON or give their side Ops: at DEFCON 2 their holder spaces them to stay alive, so no
+#: spacing rule takes that away (without this "never" lost two thirds of the USSR's games to DEFCON)
+DANGER = ("Duck and Cover", "“We Will Bury You”", "Soviets Shoot Down KAL-007", "CIA Created", "“Lone Gunman”",
+          "Grain Sales to Soviets", "Ortega Elected in Nicaragua", "Star Wars", "Tear Down this Wall", "Glasnost", "Che",
+          "Five Year Plan")
 DECARDS = ("Decolonization", "De-Stalinization")
 #: countries a single point is worth for the access, by side, and the last turn it is asked in
 ACCESS = {US: (("Malaysia", 3), ("Afghanistan", 3), ("Lebanon", 3), ("Jordan", 5), ("Costa Rica", 5), ("Cameroon", 6),
@@ -173,9 +178,11 @@ def space_rule(style: str, side: ts.Player) -> Rule:
     """never: no spacing. foe_only: only opponent events are spaced, when the network likes. asap_foe:
     an opponent event is spaced every turn, from the second action round on, while the hand has one.
     asap_any: so is an own or neutral card when it has none (Captured Nazi Scientist aside, by its Ops).
-    human, ames: a card of that list of SPACED is spaced whenever it is played and may be, no other is."""
+    human, ames: a card of that list of SPACED is spaced whenever it is played and may be, no other is.
+    At DEFCON 2 the other side's cards of DANGER stay the network's to space or not, under every rule."""
     due: Dict[str, int] = {"card": 0}
     listed = {card_ids()[nm] for nm in SPACED[style][side]} if style in SPACED else None
+    danger = {card_ids()[nm] for nm in DANGER}
 
     def rule(st: ts.GameState, mask: np.ndarray) -> np.ndarray:
         if decider(st) != side or st.current_phase != ts.Phase.ACTION_ROUND:
@@ -193,6 +200,8 @@ def space_rule(style: str, side: ts.Player) -> Rule:
                     due["card"] = 1
         elif c.decision_type == ts.DecisionType.SELECT_PLAY_MODE and mask[SPACE]:
             card = int(c.pending_op_card)
+            if st.defcon <= 2 and card in danger and not friendly(card, side) and not (listed and card in listed):
+                return mask
             if listed is not None:
                 keep = card in listed
                 out[:] = out * 0 if keep else out

@@ -75,7 +75,9 @@ def test_a_rule_holds_through_the_game(games: "tuple[gc.Recorder, List[float]]")
         spaced: List[int] = []
 
         def seen(self, i: int, st: ts.GameState, action: int) -> None:
-            if st.ctx().decision_type == ts.DecisionType.SELECT_PLAY_MODE and st.phasing_player == US and action == SPACE:
+            risky = st.defcon <= 2 and gc.INFO[int(st.ctx().pending_op_card)]["name"] in gc.DANGER
+            if (st.ctx().decision_type == ts.DecisionType.SELECT_PLAY_MODE and st.phasing_player == US and action == SPACE
+                    and not risky):  # those stay free at DEFCON 2 under every rule
                 self.spaced.append(int(st.ctx().pending_op_card))
 
     starts = [dealt(100 + w) for w in range(12)]
@@ -105,6 +107,19 @@ def test_a_rule_holds_through_the_game(games: "tuple[gc.Recorder, List[float]]")
     assert gc.hold_rule(card)(early.st, mask)[card - 1] == 0 and gc.hold_rule(card)(early.st, mask)[0] == 1
     late = next(s for s in _snaps(rec, US) if s.st.turn > 2)
     assert gc.hold_rule(card)(late.st, mask)[card - 1] == 1
+
+
+def test_a_dangerous_card_may_always_be_spaced_at_defcon_2(games: "tuple[gc.Recorder, List[float]]") -> None:
+    ids = card_ids()
+    s = next(s for s in _snaps(games[0], USSR) if ids["Duck and Cover"] in s.held and gc.spaceable(s.st, USSR, [ids["Duck and Cover"]]))
+    at = s.st.clone()
+    ts.Engine.step_flat(at, ids["Duck and Cover"] - 1)
+    mask = np.asarray(ActionEncoder.get_legal_mask(at)).copy()
+    assert at.ctx().decision_type == ts.DecisionType.SELECT_PLAY_MODE and mask[SPACE]
+    for defcon, free in ((2, True), (3, False)):
+        at.defcon = defcon
+        for style in ("never", "human"):
+            assert bool(gc.space_rule(style, USSR)(at, mask)[SPACE]) == free
 
 
 def test_the_battleground_arms_change_one_country_and_the_vp_arms_only_vp(games: "tuple[gc.Recorder, List[float]]") -> None:
