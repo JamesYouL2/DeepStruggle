@@ -10,7 +10,7 @@
 #                 to the first two (-f args="--player-every 6": on every sixth world).
 #   stage=card, space, style, hold, decards, bg, nonbg, bgcoup   general advice over positions of the network's
 #                 own games (tools/scripts/general_claims.py).
-#   stage=defend, vpnow, europe, guard, scoring, round2   what players say Ames does wrong: jams against a stubborn
+#   stage=defend, vpnow, europe, guard, scoring, round2, blockade   what players say Ames does wrong: jams against a stubborn
 #                 defender, points now or position, an attack on Europe, ... (tools/scripts/style_claims.py).
 #
 #   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=run -f worlds=56000 -f runners=40 \
@@ -26,7 +26,7 @@ on:
   # The push trigger only registers the workflow from this branch (a dispatch-only workflow that is
   # not on the default branch cannot be dispatched); every job is skipped on it.
   push:
-    branches: [exp/ames-setups]
+    branches: [exp/ames-setups, exp/blockade-test]
     paths: [.github/workflows/setup_deal_matrix.yml]
   workflow_dispatch:
     inputs:
@@ -101,7 +101,7 @@ jobs:
           if [ -n "$PLAYER" ]; then set -- --player "$PLAYER" "$@"; fi
           case "$STAGE" in ussr|us|headline) script=turn1_moves ;;
             card|space|style|hold|decards|bg|nonbg|bgcoup) script=general_claims ;;
-            defend|vpnow|europe|guard|scoring|round2) script=style_claims ;; *) script=setup_deal_matrix ;; esac
+            defend|vpnow|europe|guard|scoring|round2|blockade) script=style_claims ;; *) script=setup_deal_matrix ;; esac
           tools/scripts/check_engine_fresh.sh
           python "tools/scripts/$script.py" "$STAGE" --model "models/$(basename "$MODEL")" \
             --worlds "$WORLDS" --part "${{ matrix.part }}/$RUNNERS" \

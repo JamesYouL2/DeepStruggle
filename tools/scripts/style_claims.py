@@ -23,6 +23,9 @@ the dice to come.
            added now, against the round's influence spent elsewhere.
   scoring  a scoring card in hand with rounds to spare: played now, not this round, or at the last
            round it can be (the rules allow no holding past the turn).
+  blockade the USSR's Blockade on turns 1 and 2: the event now, its Op now, or kept for the turn; and the US holding
+           a card of FODDER (3 Ops, the USSR's event) with Blockade still to come: kept to be discarded to it
+           through turn 2, used now, or spaced now.
   round2   turn 1, action rounds 2 and 3 of both sides, from the setups of turn1_moves.py.
 
   python tools/scripts/style_claims.py defend --model <r185.pt> --worlds 60000 --part 1/20 --out part.jsonl.gz
@@ -41,9 +44,10 @@ import ts_engine as ts
 from ai.eval.paired_playouts import decider, play_safe
 from tools.lib.corpus_driver import LogitsFn, load_policy
 from tools.lib.jsonl import sha256_file, write_jsonl
-from tools.scripts.general_claims import (BATTLEGROUNDS, INFO, LAND, US, USSR, Recorder, Rng, Rule, Rules, Snap, did,
+from tools.scripts.general_claims import (BATTLEGROUNDS, INFO, LAND, OPS, US, USSR, Recorder, Rng, Rule, Rules, Snap, did,
                                           friendly, is_round_start, key_of, ops_cards)
-from tools.scripts.setup_deal_matrix import NODE, NO_KEY, RANDOM, dealt, influence, world_deal, world_rng
+from tools.scripts.setup_deal_matrix import (NODE, NO_KEY, RANDOM, card_ids, dealt, influence, world_deal,
+                                             world_rng)
 from tools.scripts.turn1_moves import (CONTROL, COUP, EVENT, INFLUENCE, SPACE, Arm, Walk, play_ar, play_headlines,
                                        starts_of)
 
@@ -55,6 +59,12 @@ ASIA = tuple(c for c in BATTLEGROUNDS if LAND[c]["region"] == ts.Region.ASIA)
 #: the attacks of stage `europe`: battlegrounds, rounds a turn, first turn
 PLANS: Dict[str, Tuple[Tuple[int, ...], int, int]] = {
     "eu1": (EUROPE, 1, 1), "eu2": (EUROPE, 2, 1), "eu_late": (EUROPE, 1, 7), "asia1": (ASIA, 1, 1)}
+
+
+BLOCKADE = card_ids()["Blockade"]
+#: USSR events of 3 Ops the US would like to throw away to Blockade
+FODDER = tuple(card_ids()[nm] for nm in ("De Gaulle Leads France", "Suez Crisis", "Socialist Governments", "De-Stalinization"))
+WEST_GERMANY = next(c for c in LAND if LAND[c]["name"] == "West Germany")
 
 
 def put(name: str) -> Arm:
@@ -241,6 +251,26 @@ def hold_scoring(side: ts.Player, card: int, turn: int, ar: int, last: bool) -> 
     return rule
 
 
+def keep(side: ts.Player, card: int, last_turn: int, until_blockade: bool = False) -> Rule:
+    """`side` does not choose `card`, in a headline or a round, through turn `last_turn` while it has another --
+    or, `until_blockade`, until Blockade has been played (which both sides see). An event that asks for a card
+    may take it."""
+    def rule(st: ts.GameState, mask: np.ndarray) -> np.ndarray:
+        c = st.ctx()
+        if st.turn > last_turn or decider(st) != side or c.decision_type != ts.DecisionType.SELECT_CARD or c.resolving_card:
+            return mask
+        if until_blockade and not blockade_to_come(st):
+            return mask
+        out = mask.copy()
+        out[card - 1] = 0
+        return out
+    return rule
+
+
+def blockade_to_come(st: ts.GameState) -> bool:
+    return st.get_card_location(BLOCKADE) not in (ts.CardLocation.DISCARD_PILE, ts.CardLocation.REMOVED_FROM_GAME)
+
+
 # ----------------------------------------------------------------- the positions and arms of a stage
 
 #: one line to finish: its row, arm name, where it starts, the round to force there, and the rule after it
@@ -328,7 +358,30 @@ def pick_round2(snaps: List[Snap], base: int, rng: Rng) -> List[Line]:
     return out
 
 
+def pick_blockade(snaps: List[Snap], base: int, rng: Rng) -> List[Line]:
+    out: List[Line] = []
+    for turn in (1, 2):
+        at = [s for s in snaps if s.st.turn == turn]
+        mine = [s for s in at if s.side == USSR and BLOCKADE in s.held]
+        if mine:
+            s = rng.choice(mine)
+            foe = [c for c in INFO if ts.in_hand_of(s.st.get_card_location(c), US)]
+            row = {**s.row(), "us_hand": foe, "wg": influence(s.st, US)[WEST_GERMANY], "arms": {"net": base}}
+            out += [(row, "event", s, Arm(only=BLOCKADE, mode=EVENT), None), (row, "ops", s, Arm(only=BLOCKADE, modes=OPS), None),
+                    (row, "keep", s, None, keep(USSR, BLOCKADE, turn))]
+        first = next((s for s in at if s.side == US), None)
+        fodder = [c for c in first.held if c in FODDER] if first is not None else []
+        if first is not None and fodder and BLOCKADE not in first.held and blockade_to_come(first.st):
+            c = rng.choice(fodder)
+            row = {**first.row(), "card": c, "wg": influence(first.st, US)[WEST_GERMANY], "arms": {"net": base},
+                   "ussr_has": bool(ts.in_hand_of(first.st.get_card_location(BLOCKADE), USSR))}
+            out += [(row, "keep", first, None, keep(US, c, 2, True)), (row, "use", first, Arm(only=c), None),
+                    (row, "space", first, Arm(only=c, mode=SPACE), None)]
+    return out
+
+
 PICK: Dict[str, Callable[[List[Snap], int, Rng], List[Line]]] = {
+    "blockade": pick_blockade,
     "defend": pick_defend, "guard": pick_guard, "scoring": pick_scoring, "round2": pick_round2}
 
 
@@ -442,6 +495,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         if got is not None:
                             row.setdefault("did", {})[nm] = did(s, got)
                             row.setdefault("vp_after", {})[nm] = int(got.st.victory_points)
+                            if nm == "event" and a.stage == "blockade":  # what the US gave, and West Germany after
+                                row["gave"] = [c for c in row["us_hand"] if not ts.in_hand_of(got.st.get_card_location(c), US)]
+                                row["wg_after"] = influence(got.st, US)[WEST_GERMANY]
                             ends.append((row, nm, got.st, rule))
         rules = [r for _, _, _, r in ends]
         for (row, nm, _, _), x in zip(ends, finish([s for _, _, s, _ in ends], Rules(rules) if any(rules) else None)):

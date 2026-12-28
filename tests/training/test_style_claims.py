@@ -189,3 +189,27 @@ def test_a_card_that_pays_now_never_hangs_on_a_die(games: "Tuple[List[List[gc.Sn
         assert (int(vp.st.victory_points) - int(s.st.victory_points)) * sign == row["gain"] > 0
         assert gc.INFO[row["card"]]["name"] not in sc.DICE
         assert board.card is not None and not gc.INFO[board.card]["is_scoring"]
+
+
+def test_blockade_takes_a_card_or_west_germany_and_a_kept_card_waits_for_it() -> None:
+    watch = Jammed([sc.keep(USSR, sc.BLOCKADE, 2) for _ in range(48)])  # so that there are positions to play it from
+    base = _finish([dealt(900 + w) for w in range(48)], watch)
+    lines = [x for i, ss in watch.rec.snaps.items() for x in sc.pick_blockade(ss, round(2 * base[i]), gc.Rng(i))]
+    logits = lambda obs, masks: np.broadcast_to(PREF, masks.shape).copy()
+    ev = [x for x in lines if x[1] == "event"]
+    assert len(ev) > 5
+    for (row, _, s, arm, _), w in zip(ev, sc.play_ar([(x[2].st, x[3]) for x in ev if x[3] is not None], USSR, logits, 0)):
+        assert w is not None and w.card == sc.BLOCKADE and not sc.blockade_to_come(w.st)
+        gave = [c for c in row["us_hand"] if not ts.in_hand_of(w.st.get_card_location(c), US)]
+        assert len(gave) == 1 and gc.INFO[gave[0]]["ops"] >= 2 or influence(w.st, US)[sc.WEST_GERMANY] == 0
+    kept = [x for x in lines if x[1] == "keep" and x[2].side == US]
+    log = Log([x[4] for x in kept])
+    _finish([x[2].st for x in kept], log)
+    waited = 0
+    for i, (row, _, _, _, _) in enumerate(kept):
+        for st, a in log.log[i]:
+            if (a == row["card"] - 1 and st.turn <= 2 and decider(st) == US and st.ctx().decision_type == ts.DecisionType.SELECT_CARD
+                    and st.ctx().resolving_card == 0 and sc.blockade_to_come(st)):
+                assert np.asarray(ActionEncoder.get_legal_mask(st)).sum() == 1  # nothing else was left
+        waited += any(ts.in_hand_of(st.get_card_location(row["card"]), US) and st.turn == 2 for st, _ in log.log[i])
+    assert waited > 5
