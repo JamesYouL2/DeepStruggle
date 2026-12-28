@@ -10,6 +10,8 @@
 #                 to the first two (-f args="--player-every 6": on every sixth world).
 #   stage=card, space, style, hold, decards, bg, nonbg, bgcoup   general advice over positions of the network's
 #                 own games (tools/scripts/general_claims.py).
+#   stage=defend, vpnow, europe, guard, scoring, round2   what players say Ames does wrong: jams against a stubborn
+#                 defender, points now or position, an attack on Europe, ... (tools/scripts/style_claims.py).
 #
 #   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=run -f worlds=56000 -f runners=40 \
 #     -f args="--random-deals --ussr EG4/Pol5 Pol3/Yug3 --us WG4/It4/Ir2 WG3/Fr3/It2/Ir2"
@@ -29,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       stage:
-        description: "run (the matrix), setups (a player's own setups), ussr / us / headline (turn1_moves.py), or a stage of general_claims.py"
+        description: "run (the matrix), setups (a player's own setups), ussr / us / headline (turn1_moves.py), or a stage of general_claims.py or style_claims.py"
         default: "run"
       player:
         description: "stage=setups, ussr, us: a load_agent spec (empty: the network, greedy)"
@@ -98,7 +100,8 @@ jobs:
           set -- $ARGS
           if [ -n "$PLAYER" ]; then set -- --player "$PLAYER" "$@"; fi
           case "$STAGE" in ussr|us|headline) script=turn1_moves ;;
-            card|space|style|hold|decards|bg|nonbg|bgcoup) script=general_claims ;; *) script=setup_deal_matrix ;; esac
+            card|space|style|hold|decards|bg|nonbg|bgcoup) script=general_claims ;;
+            defend|vpnow|europe|guard|scoring|round2) script=style_claims ;; *) script=setup_deal_matrix ;; esac
           tools/scripts/check_engine_fresh.sh
           python "tools/scripts/$script.py" "$STAGE" --model "models/$(basename "$MODEL")" \
             --worlds "$WORLDS" --part "${{ matrix.part }}/$RUNNERS" \
