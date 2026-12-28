@@ -13,6 +13,9 @@
 #   stage=defend, vpnow, europe, guard, scoring, round2, blockade   what players say Ames does wrong: jams against a stubborn
 #                 defender, points now or position, an attack on Europe, ... (tools/scripts/style_claims.py).
 #
+#   stage=country   what controlling each country is worth to each side at each turn (tools/scripts/country_values.py;
+#                 -f args="--procs 4").
+#
 #   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=run -f worlds=56000 -f runners=40 \
 #     -f args="--random-deals --ussr EG4/Pol5 Pol3/Yug3 --us WG4/It4/Ir2 WG3/Fr3/It2/Ir2"
 #   gh workflow run setup_deal_matrix.yml --ref exp/ames-setups -f stage=setups -f worlds=8000 -f runners=20 \
@@ -26,12 +29,12 @@ on:
   # The push trigger only registers the workflow from this branch (a dispatch-only workflow that is
   # not on the default branch cannot be dispatched); every job is skipped on it.
   push:
-    branches: [exp/ames-setups, exp/blockade-test]
+    branches: [exp/ames-setups, exp/blockade-test, exp/country-values]
     paths: [.github/workflows/setup_deal_matrix.yml]
   workflow_dispatch:
     inputs:
       stage:
-        description: "run (the matrix), setups (a player's own setups), ussr / us / headline (turn1_moves.py), or a stage of general_claims.py or style_claims.py"
+        description: "run (the matrix), setups (a player's own setups), ussr / us / headline (turn1_moves.py), country, or a stage of general_claims.py or style_claims.py"
         default: "run"
       player:
         description: "stage=setups, ussr, us: a load_agent spec (empty: the network, greedy)"
@@ -101,7 +104,8 @@ jobs:
           if [ -n "$PLAYER" ]; then set -- --player "$PLAYER" "$@"; fi
           case "$STAGE" in ussr|us|headline) script=turn1_moves ;;
             card|space|style|hold|decards|bg|nonbg|bgcoup) script=general_claims ;;
-            defend|vpnow|europe|guard|scoring|round2|blockade) script=style_claims ;; *) script=setup_deal_matrix ;; esac
+            defend|vpnow|europe|guard|scoring|round2|blockade) script=style_claims ;;
+            country) script=country_values ;; *) script=setup_deal_matrix ;; esac
           tools/scripts/check_engine_fresh.sh
           python "tools/scripts/$script.py" "$STAGE" --model "models/$(basename "$MODEL")" \
             --worlds "$WORLDS" --part "${{ matrix.part }}/$RUNNERS" \
