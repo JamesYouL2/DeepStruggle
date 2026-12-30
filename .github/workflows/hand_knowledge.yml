@@ -1,0 +1,58 @@
+# ai/eval/hand_knowledge_probe.py over runners: one job per part, each its own games.
+# The human games come from this repository's corpus-v1 release (the ts-replayer snapshot).
+name: hand-knowledge
+on:
+  push:
+    branches: [exp/hand-knowledge]
+    paths: [.github/workflows/hand_knowledge.yml]   # registers the workflow; the jobs are skipped
+  workflow_dispatch:
+    inputs:
+      source: {required: true, description: "human | selfplay"}
+      parts: {default: "20", description: "parts the games are split into"}
+      first: {default: "1"}
+      last: {default: "20"}
+      every: {default: "40"}
+      pairs: {default: "128"}
+      games: {default: "400"}
+      seed: {default: "1"}
+      model: {default: "E9-A39-R169-S45@1600M+R170@10420M+R180@12700M+A40-R181@13540M+R185_20261127_005026/swa_19920-20000M.pt"}
+permissions: {contents: read}
+env:
+  GH_TOKEN: ${{ github.token }}
+  PYTHONPATH: .:build/release
+  TS_PYTHON: python
+  OMP_NUM_THREADS: "4"
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    outputs: {parts: "${{ steps.p.outputs.parts }}"}
+    steps:
+      - id: p
+        run: echo "parts=$(python3 -c "import json; print(json.dumps(list(range(${{ inputs.first }}, ${{ inputs.last }} + 1))))")" >> "$GITHUB_OUTPUT"
+  run:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: {part: "${{ fromJson(needs.plan.outputs.parts) }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Part ${{ matrix.part }}
+        env: {MODEL: "${{ inputs.model }}"}
+        run: |
+          mkdir -p input out corpus
+          curl -sSfL --retry 3 -o input/model.pt "https://huggingface.co/mihaild/deepstruggle/resolve/main/$MODEL"
+          sha256sum input/model.pt
+          if [ "${{ inputs.source }}" = human ]; then
+            gh release download corpus-v1 -R "$GITHUB_REPOSITORY" --pattern ts_replayer_corpus.tar.gz --dir input
+            tar -xzf input/ts_replayer_corpus.tar.gz -C corpus
+            export TS_REPLAYER_CORPUS="$(dirname "$(find "$PWD/corpus" -name '*.json.gz' -o -name '*.gz' | head -1)")"
+          fi
+          tools/scripts/check_engine_fresh.sh && python -m ai.eval.hand_knowledge_probe run --checkpoint input/model.pt \
+            --source "${{ inputs.source }}" --games "${{ inputs.games }}" --every "${{ inputs.every }}" --pairs "${{ inputs.pairs }}" \
+            --seed "${{ inputs.seed }}" --part "${{ matrix.part }}/${{ inputs.parts }}" --out "out/${{ inputs.source }}-${{ inputs.seed }}-${{ matrix.part }}.jsonl.gz"
+      - uses: actions/upload-artifact@v7
+        with: {name: "hand-knowledge-${{ github.run_id }}-${{ matrix.part }}", path: out/, if-no-files-found: error, retention-days: 60}
